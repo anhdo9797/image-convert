@@ -13,8 +13,15 @@ import argparse
 import os
 import re
 import sys
+import threading
 from pathlib import Path
 from typing import Optional
+
+try:
+    import tkinter as tk
+    from tkinter import filedialog, messagebox, ttk
+except ImportError:
+    tk = None
 
 # Ensure Pillow is installed, if not, try to import or exit gracefully
 try:
@@ -258,16 +265,19 @@ def process_image(
         return None
 
 
-def main() -> None:
-    """Main execution function."""
-    args = parse_args()
-
-    input_dir = Path(args.input_dir)
-    output_dir = Path(args.output_dir)
-
+def run_processing(
+    input_dir: Path,
+    output_dir: Path,
+    max_size: int,
+    quality: int,
+    overwrite: bool,
+    output_format: str,
+    max_kb: int,
+) -> None:
+    """Core logic to process images."""
     if not input_dir.exists():
         print(f"[ERROR] Thư mục đầu vào không tồn tại: {input_dir}")
-        sys.exit(1)
+        return
 
     # Supported image extensions
     valid_extensions = {".jpg", ".jpeg", ".png", ".webp", ".tiff", ".bmp", ".jfif"}
@@ -284,7 +294,7 @@ def main() -> None:
         return
 
     print(f"[INFO] Tìm thấy {len(image_files)} ảnh trong '{input_dir}'")
-    print(f"[INFO] Bắt đầu xử lý (max_size={args.max_size}px, quality={args.quality})...")
+    print(f"[INFO] Bắt đầu xử lý (max_size={max_size}px, quality={quality})...")
     print("=" * 60)
 
     success_count = 0
@@ -301,11 +311,11 @@ def main() -> None:
         saved_path = process_image(
             input_path=img_path,
             output_dir=curr_output_dir,
-            max_size=args.max_size,
-            quality=args.quality,
-            overwrite=args.overwrite,
-            output_format=args.output_format,
-            max_kb=args.max_kb,
+            max_size=max_size,
+            quality=quality,
+            overwrite=overwrite,
+            output_format=output_format,
+            max_kb=max_kb,
         )
 
         if saved_path:
@@ -324,5 +334,159 @@ def main() -> None:
         print(f"Dung lượng tiết kiệm được: {ratio:.1f}%")
 
 
+def main_cli() -> None:
+    """Main execution function for CLI."""
+    args = parse_args()
+    input_dir = Path(args.input_dir)
+    output_dir = Path(args.output_dir)
+    
+    if not input_dir.exists():
+        print(f"[ERROR] Thư mục đầu vào không tồn tại: {input_dir}")
+        sys.exit(1)
+        
+    run_processing(
+        input_dir=input_dir,
+        output_dir=output_dir,
+        max_size=args.max_size,
+        quality=args.quality,
+        overwrite=args.overwrite,
+        output_format=args.output_format,
+        max_kb=args.max_kb,
+    )
+
+
+class PrintLogger:
+    def __init__(self, textbox, root):
+        self.textbox = textbox
+        self.root = root
+
+    def write(self, text):
+        # Use after to safely update GUI from background thread
+        self.root.after(0, self._write, text)
+
+    def _write(self, text):
+        self.textbox.insert(tk.END, text)
+        self.textbox.see(tk.END)
+
+    def flush(self):
+        pass
+
+
+def main_gui() -> None:
+    """Main execution function for GUI."""
+    if tk is None:
+        print("[ERROR] Không tìm thấy thư viện tkinter. Vui lòng cài đặt tkinter hoặc chạy qua dòng lệnh.")
+        sys.exit(1)
+
+    root = tk.Tk()
+    root.title("Image Converter & Resizer")
+    root.geometry("650x550")
+    
+    # Variables
+    input_var = tk.StringVar()
+    output_var = tk.StringVar()
+    format_var = tk.StringVar(value="jpg")
+    quality_var = tk.IntVar(value=100)
+    size_var = tk.IntVar(value=800)
+    
+    def browse_input():
+        folder = filedialog.askdirectory()
+        if folder:
+            input_var.set(folder)
+            
+    def browse_output():
+        folder = filedialog.askdirectory()
+        if folder:
+            output_var.set(folder)
+
+    def start_processing():
+        in_path = input_var.get().strip()
+        out_path = output_var.get().strip()
+        
+        if not in_path:
+            messagebox.showerror("Lỗi", "Vui lòng chọn thư mục đầu vào!")
+            return
+            
+        input_dir = Path(in_path)
+        if not input_dir.exists():
+            messagebox.showerror("Lỗi", "Thư mục đầu vào không tồn tại!")
+            return
+            
+        if not out_path:
+            output_dir = input_dir.parent / f"{input_dir.name}_resized"
+        else:
+            output_dir = Path(out_path)
+            
+        # Redirect stdout
+        sys.stdout = PrintLogger(log_text, root)
+        
+        btn_start.config(state=tk.DISABLED)
+        
+        def run():
+            try:
+                run_processing(
+                    input_dir=input_dir,
+                    output_dir=output_dir,
+                    max_size=size_var.get(),
+                    quality=quality_var.get(),
+                    overwrite=True,
+                    output_format=format_var.get(),
+                    max_kb=0,
+                )
+            except Exception as e:
+                print(f"[ERROR] Lỗi hệ thống: {e}")
+            finally:
+                root.after(0, lambda: btn_start.config(state=tk.NORMAL))
+                
+        threading.Thread(target=run, daemon=True).start()
+
+    # Layout
+    frame_top = tk.Frame(root, padx=10, pady=10)
+    frame_top.pack(fill=tk.X)
+
+    tk.Label(frame_top, text="Input Folder:", font=("Arial", 12)).grid(row=0, column=0, sticky="e", pady=8)
+    tk.Entry(frame_top, textvariable=input_var, width=45).grid(row=0, column=1, padx=5, pady=8)
+    tk.Button(frame_top, text="Browse...", command=browse_input).grid(row=0, column=2, pady=8)
+
+    tk.Label(frame_top, text="Output Folder:\n(Leave empty for default)", font=("Arial", 12)).grid(row=1, column=0, sticky="e", pady=8)
+    tk.Entry(frame_top, textvariable=output_var, width=45).grid(row=1, column=1, padx=5, pady=8)
+    tk.Button(frame_top, text="Browse...", command=browse_output).grid(row=1, column=2, pady=8)
+
+    tk.Label(frame_top, text="Output Format:", font=("Arial", 12)).grid(row=2, column=0, sticky="e", pady=8)
+    format_cb = ttk.Combobox(frame_top, textvariable=format_var, values=["jpg", "png", "webp", ""])
+    format_cb.grid(row=2, column=1, sticky="w", padx=5, pady=8)
+
+    tk.Label(frame_top, text="Quality (1-100):", font=("Arial", 12)).grid(row=3, column=0, sticky="e", pady=8)
+    tk.Entry(frame_top, textvariable=quality_var, width=15).grid(row=3, column=1, sticky="w", padx=5, pady=8)
+
+    tk.Label(frame_top, text="Max Size (px):", font=("Arial", 12)).grid(row=4, column=0, sticky="e", pady=8)
+    tk.Entry(frame_top, textvariable=size_var, width=15).grid(row=4, column=1, sticky="w", padx=5, pady=8)
+
+    # Note about empty format
+    tk.Label(frame_top, text="* Leave 'Output Format' empty to keep original format.", fg="gray").grid(row=5, column=1, sticky="w", pady=2)
+
+    btn_start = tk.Button(root, text="BẮT ĐẦU XỬ LÝ", command=start_processing, bg="green", fg="black", font=("Arial", 14, "bold"), pady=5)
+    btn_start.pack(pady=10)
+
+    # Log area
+    log_frame = tk.Frame(root, padx=10, pady=10)
+    log_frame.pack(fill=tk.BOTH, expand=True)
+    
+    scrollbar = tk.Scrollbar(log_frame)
+    scrollbar.pack(side=tk.RIGHT, fill=tk.Y)
+    
+    log_text = tk.Text(log_frame, yscrollcommand=scrollbar.set, bg="black", fg="lightgreen", font=("Consolas", 11))
+    log_text.pack(fill=tk.BOTH, expand=True)
+    scrollbar.config(command=log_text.yview)
+
+    # Initial log
+    log_text.insert(tk.END, "Chào mừng bạn! Vui lòng chọn thư mục và thông số, sau đó bấm Bắt Đầu.\n")
+
+    root.mainloop()
+
+
 if __name__ == "__main__":
-    main()
+    if len(sys.argv) > 1:
+        main_cli()
+    else:
+        main_gui()
