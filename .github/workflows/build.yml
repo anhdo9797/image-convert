@@ -28,7 +28,15 @@ jobs:
         pip install -r requirements.txt
         pip install pyinstaller
 
-    - name: Build executable with PyInstaller
+    - name: Build macOS app
+      if: runner.os == 'macOS'
+      run: |
+        python -m PyInstaller --noconfirm --windowed --name 'Image Convert' \
+          --osx-bundle-identifier com.imageconvert.app resize_and_rename.py
+        ditto -c -k --keepParent 'dist/Image Convert.app' 'dist/image-convert-macos.zip'
+
+    - name: Build Windows executable
+      if: runner.os == 'Windows'
       run: |
         pyinstaller --onefile --name image-convert resize_and_rename.py
 
@@ -37,7 +45,7 @@ jobs:
       uses: actions/upload-artifact@v4
       with:
         name: image-convert-macos
-        path: dist/image-convert
+        path: dist/image-convert-macos.zip
 
     - name: Upload artifact (Windows)
       if: runner.os == 'Windows'
